@@ -1,13 +1,16 @@
 // Live prices for the Indian indices and MCX bullion.
-// Source: Groww's public website data. Yahoo's BSE feed runs ~15 minutes late
-// (it posted a wrong Sensex close), so it is not used for these figures.
+// Sensex / Nifty come from Groww's public web data and are only accepted when Moneycontrol's
+// public feed shows the SAME numbers (two independent sources). Yahoo's BSE feed runs ~15 minutes
+// late (it once posted a wrong Sensex close), so it is not used for these figures.
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36";
 const GROWW = "https://groww.in";
-const IDX = { sensex: ["BSE", "SENSEX"], nifty: ["NSE", "NIFTY"] };
+const MONEYCONTROL = "https://priceapi.moneycontrol.com/pricefeed/notapplicable/inidicesindia/in%3B";
+const IDX = { sensex: ["BSE", "SENSEX", "SEN"], nifty: ["NSE", "NIFTY", "NSX"] };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const istDate = d => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(d); // YYYY-MM-DD
 const istTime = d => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d); // HH:MM
+const istClock = d => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(d); // HH:MM:SS
 const r2 = x => Math.round(x * 100) / 100;
 const isNum = x => typeof x === "number" && Number.isFinite(x);
 
@@ -22,15 +25,15 @@ async function retry(label, fn, tries = 4, gap = 4000) {
   }
 }
 async function get(url, as = "json") {
-  const r = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(20000) });
+  const r = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new Error(url + " -> HTTP " + r.status);
   return r[as]();
 }
 
 // ---------- Sensex / Nifty ----------
-async function indexQuote(key) {
+async function indexQuote(key) {   // Groww
   const [ex, sym] = IDX[key];
-  const q = await retry(key + " live", () => get(`${GROWW}/v1/api/stocks_data/v1/tr_live_indices/exchange/${ex}/segment/CASH/${sym}/latest`));
+  const q = await retry(key + " live", () => get(`${GROWW}/v1/api/stocks_data/v1/tr_live_indices/exchange/${ex}/segment/CASH/${sym}/latest`), 2, 1500);
   for (const f of ["value", "close", "open", "high", "low", "tsInMillis"])
     if (!isNum(q[f]) || q[f] <= 0) throw new Error(`${key}: bad "${f}" in live data: ${q[f]}`);
   const at = new Date(q.tsInMillis < 1e12 ? q.tsInMillis * 1000 : q.tsInMillis); // the field is really in seconds
@@ -38,24 +41,62 @@ async function indexQuote(key) {
   return { value: r2(q.value), prevClose: r2(q.close), change, percent: r2(change / q.close * 100),
            open: r2(q.open), high: r2(q.high), low: r2(q.low), at };
 }
+async function checkQuote(key) {   // Moneycontrol: the second opinion
+  const j = await get(MONEYCONTROL + IDX[key][2]);
+  const d = j && j.data, value = +(d && d.pricecurrent), prevClose = +(d && d.priceprevclose);
+  if (!(value > 0) || !(prevClose > 0)) throw new Error(`Moneycontrol ${key}: bad data`);
+  const stamp = String(d.lastupd || "");   // "2026-12-09 15:41:03" (IST)
+  return { value: r2(value), prevClose: r2(prevClose), day: stamp.slice(0, 10), time: stamp.slice(11, 16) };
+}
 
-// Waits until both indices carry today's data from at least `notBefore` (HH:MM IST).
+// Polls until Groww and Moneycontrol agree on both indices, then returns Groww's figures.
+//   o.notBefore   HH:MM IST: Groww's own data stamp must be today and at least this late
+//   o.final       the CLOSE: the figures must also have stayed identical for o.stableMs, and the clock must be
+//                 past o.minClock (HH:MM:SS IST), so a pre-final number can never be posted
+//   o.confirm     optional async (figures) => true when a further check (NSE's Nifty) agrees
+//   o.maxMs       give up (throw) after this long; o.holidayMs: decide "no trading today" after this long
 // Returns null when the market has not traded today (holiday).
-// For the close, two readings a minute apart must also agree, so a moving figure is never posted.
-async function indexQuotes(today, notBefore, mustBeStable, tries = 12, gap = 60000) {
-  let last = "";
-  for (let i = 1; i <= tries; i++) {
-    const q = { sensex: await indexQuote("sensex"), nifty: await indexQuote("nifty") };
-    const all = Object.values(q);
-    const fresh = all.every(x => istDate(x.at) === today && istTime(x.at) >= notBefore);
-    const sig = all.map(x => x.value).join("/");
-    if (fresh && (!mustBeStable || sig === last)) return q;
-    last = fresh ? sig : "";
-    console.log(`indices not ready (try ${i}): ` + all.map(x => `${x.value} @ ${istDate(x.at)} ${istTime(x.at)}`).join(", "));
-    if (i < tries) await sleep(gap);
-    else if (all.every(x => istDate(x.at) < today)) return null;
+async function indexQuotes(today, o) {
+  const t0 = Date.now(), tol = o.final ? 0.005 : 0.1;   // allowed gap between the sources: 0.005 points at the close, 0.1 % while trading
+  let sig = "", since = 0, note = "";
+  for (;;) {
+    const keys = ["sensex", "nifty"];
+    const [g, m] = await Promise.all([
+      Promise.all(keys.map(k => indexQuote(k))).catch(e => { note = e.message; return null; }),
+      Promise.all(keys.map(k => checkQuote(k))).catch(e => { note = e.message; return null; }),
+    ]);
+    if (g) {
+      const got = { sensex: g[0], nifty: g[1] };
+      const all = [g[0], g[1]];
+      if (all.every(x => istDate(x.at) < today)) {
+        if (Date.now() - t0 >= o.holidayMs) return null;
+        note = "no trading data stamped today yet";
+      } else if (!all.every(x => istDate(x.at) === today && istTime(x.at) >= o.notBefore)) {
+        note = `data stamped ${all.map(x => istDate(x.at) + " " + istTime(x.at)).join(" / ")}`;
+      } else if (!m) {
+        note = note || "second source unavailable";
+      } else {
+        const ref = { sensex: m[0], nifty: m[1] };
+        // Moneycontrol must itself be stamped today and not older than the Groww gate (no stale "confirmation")
+        const mcFresh = keys.every(k => ref[k].day === today && ref[k].time >= o.notBefore);
+        const agree = mcFresh && keys.every(k => {
+          const pct = Math.abs(got[k].value - ref[k].value);
+          return (o.final ? pct <= tol : pct <= got[k].value * tol / 100) && Math.abs(got[k].prevClose - ref[k].prevClose) < 0.01;
+        });
+        const s = keys.map(k => got[k].value).join("/");
+        if (agree) { if (s !== sig) { sig = s; since = Date.now(); } } else { sig = ""; }
+        const steady = !o.final || (agree && Date.now() - since >= o.stableMs && istClock(process.env.TEST_NOW ? new Date(process.env.TEST_NOW) : new Date()) >= o.minClock);
+        if (!mcFresh) note = `Moneycontrol stamped ${ref.sensex.day} ${ref.sensex.time}, not fresh yet`;
+        else if (!agree) note = `sources disagree: Groww ${keys.map(k => got[k].value)} vs Moneycontrol ${keys.map(k => ref[k].value)}`;
+        else if (!steady) note = `agreed on ${s}, waiting for it to settle`;
+        else if (o.confirm && !(await o.confirm(got))) note = "extra confirmation (NSE) not matching yet";
+        else { console.log(`Indices confirmed by two sources at ${istClock(new Date())} IST: ${s}`); return got; }
+      }
+    }
+    if (Date.now() - t0 >= o.maxMs) throw new Error("Index prices not confirmed - nothing posted (" + note + ")");
+    console.log(`[${istClock(new Date())}] indices not ready: ${note}`);
+    await sleep(o.gap || 10000);
   }
-  throw new Error("Index prices are not final/fresh - nothing posted");
 }
 
 // Today's 15-minute line for the close chart. Ends on the official value.
@@ -67,7 +108,7 @@ async function intradayLine(key, quote, today) {
       .filter(r => isNum(r.v) && istDate(r.at) === today && istTime(r.at) >= "09:15" && istTime(r.at) <= "15:30");
     if (rows.length < 20 || istTime(rows[rows.length - 1].at) < "15:00") throw new Error("intraday chart is incomplete (" + rows.length + " points)");
     return [quote.open, ...rows.map(r => r2(r.v)), quote.value];
-  });
+  }, 3, 2000);
 }
 
 // ---------- MCX gold / silver (rupees) ----------
@@ -78,32 +119,27 @@ async function pageData(url) {
   return JSON.parse(m[1]).props.pageProps.staticData;
 }
 
-// The live price of the most traded contract (highest volume today) among the nearest
-// expiries: the benchmark price, which moves to the next month when traders do.
+// The live price of the CURRENT-MONTH (front, nearest-expiry) MCX future. Never a later month.
 async function mcxPrice(asset, unit, now, maxAgeMin = 20) {
   const today = istDate(now);
   return retry("MCX " + asset, async () => {
     const list = (await pageData(`${GROWW}/commodities/filter?asset=${asset}`)).nameAndDetailsMap[asset] || [];
-    const near = list.filter(c => c.symbol === asset && c.exchange === "MCX" && c.instrumentType === "FUTURE" && c.expiryDate >= today)
-      .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate)).slice(0, 3);
-    if (!near.length) throw new Error("no open contracts listed");
-    const quotes = [];
-    for (const c of near) {
-      const s = await pageData(`${GROWW}/commodities/futures/${c.searchId}`);
-      if (!s.contractDetails || s.contractDetails.contractId !== c.contractId) throw new Error("wrong contract page for " + c.contractId);
-      quotes.push({ ...c, live: s.livePriceDetails });
-    }
-    const best = quotes.sort((a, b) => (b.live.volume || 0) - (a.live.volume || 0))[0], q = best.live;
+    const front = list.filter(c => c.symbol === asset && c.exchange === "MCX" && c.instrumentType === "FUTURE" && c.expiryDate >= today)
+      .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0];
+    if (!front) throw new Error("no open contracts listed");
+    const s = await pageData(`${GROWW}/commodities/futures/${front.searchId}`);
+    if (!s.contractDetails || s.contractDetails.contractId !== front.contractId) throw new Error("wrong contract page for " + front.contractId);
+    const q = s.livePriceDetails;
     for (const f of ["ltp", "close", "tsInMillis"])
       if (!isNum(q[f]) || q[f] <= 0) throw new Error(`bad "${f}" in live data: ${q[f]}`);
     const at = new Date(q.tsInMillis < 1e12 ? q.tsInMillis * 1000 : q.tsInMillis);
-    if ((now - at) / 60000 > maxAgeMin) throw new Error(`price is stale (${istDate(at)} ${istTime(at)} IST)`);
+    if (!process.env.TEST_NOW && (now - at) / 60000 > maxAgeMin) throw new Error(`price is stale (${istDate(at)} ${istTime(at)} IST)`);
     const change = r2(q.ltp - q.close), percent = r2(change / q.close * 100);
     if (Math.abs(percent) > 20) throw new Error("implausible move: " + percent + "%");
-    const month = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" }).format(new Date(best.expiryDate + "T00:00:00Z")).toUpperCase();
-    console.log(`MCX ${asset}: ${best.contractId} ${q.ltp} (prev ${q.close}) @ ${istDate(at)} ${istTime(at)}, volume ${q.volume}`);
+    const month = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" }).format(new Date(front.expiryDate + "T00:00:00Z")).toUpperCase();
+    console.log(`MCX ${asset}: ${front.contractId} ${q.ltp} (prev ${q.close}) @ ${istDate(at)} ${istTime(at)}`);
     return { value: q.ltp, change, percent, unit: `${unit} · MCX ${month}` };
-  });
+  }, 3, 2000);
 }
 
-module.exports = { indexQuotes, intradayLine, mcxPrice, retry, get, istDate, istTime, sleep, r2 };
+module.exports = { indexQuotes, intradayLine, mcxPrice, retry, get, istDate, istTime, istClock, sleep, r2 };
