@@ -4,7 +4,7 @@ module.exports = {
   indices: {
     sensex: { yahoo: "^BSESN" }, nifty: { yahoo: "^NSEI" },
     dowjones: { yahoo: "^DJI" }, nasdaq: { yahoo: "^IXIC" },
-    gold: { yahoo: "GC=F" }, silver: { yahoo: "SI=F" },
+    // Gold and silver are MCX rupee prices (see live.js); no dollar symbols here on purpose.
   },
   sectors: {
     "Banking":        { nse: "NIFTY BANK",               yahoo: "^NSEBANK" },
