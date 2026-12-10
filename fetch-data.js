@@ -67,7 +67,7 @@ async function nseIndices(today, attempts = 4) {
   } : undefined;
   const idx = await live.indexQuotes(today, mode === "close"
     ? { notBefore: "15:30", final: true, minClock: MIN_CLOCK, stableMs: 30000, confirm, maxMs: 17 * 60000, holidayMs: 60000, gap: 10000 }
-    : { notBefore: "09:15", final: false, maxMs: 10 * 60000, holidayMs: 5 * 60000, gap: 10000 });
+    : { notBefore: "09:08", final: false, maxMs: 10 * 60000, holidayMs: 5 * 60000, gap: 10000 });
   if (!idx) { console.log(`HOLIDAY_OR_NO_TRADING (no trading on ${today})`); fs.writeFileSync("skip.flag", "holiday"); return; }
   const at = process.env.TEST_NOW ? now : new Date(); // the moment the figures were confirmed
   if (!nse) nse = await nseIndices(today, 2);
@@ -100,7 +100,7 @@ async function nseIndices(today, attempts = 4) {
   const [sx, nf, prevDay, extra] = await Promise.all([build("sensex"), build("nifty"), prevDayP, extraP]);
 
   const fmt = (o) => new Intl.DateTimeFormat("en-GB", { ...IST, ...o }).format(now);
-  // The label is the official time of the figures: 9:15 AM for the open, 3:40 PM for the close (never a later fetch time)
+  // Fixed labels: the open is fetched at 9:12 (pre-open prices) and posted at 9:15; the close is the official 3:40 PM
   const timeStr = mode === "close" ? "3:40 PM" : "9:15 AM";
 
   // --- sectors: NSE first, Yahoo second; any gap = abort (no fake zeros) ---
