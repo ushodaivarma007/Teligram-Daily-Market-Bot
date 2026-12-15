@@ -41,7 +41,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -f skip.flag ]; then exit 0; fi
-          if [ "$DRY" = "true" ]; then echo "Dry run - not posting"; exit 0; fi
+          if [ "$DRY" = "true" ]; then echo "Dry run - not posting"; node post-telegram.js --check; exit 0; fi
           if [ "$MODE" = "open" ]; then node wait-until.js 09:15; fi   # never post the open before 9:15
           node post-telegram.js out.png $MODE
       - uses: actions/upload-artifact@v4
