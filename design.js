@@ -77,6 +77,11 @@ const DESIGN_CSS = String.raw`
 #stage .card .cap{position:absolute;left:10px;right:10px;bottom:7px;display:flex;justify-content:space-between;white-space:nowrap;font-size:16px;font-weight:800;line-height:1;color:#9fb6e6}
 #stage .card .hl{position:absolute;left:10px;font-size:17px;font-weight:800;line-height:1;color:#c3d3f3}
 #stage .card .hl.top{top:9px}#stage .card .hl.topr{top:9px;left:auto;right:10px}
+#stage.close .card{grid-template-columns:1fr 340px}
+#stage .card .ohlc{position:absolute;left:12px;right:12px;top:8px;display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+#stage .card .ohlc span{display:flex;flex-direction:column;gap:4px;min-width:0}
+#stage .card .ohlc em{font-style:normal;font-size:12px;font-weight:800;letter-spacing:1px;line-height:1;color:#8fa6d6}
+#stage .card .ohlc b{font-size:18px;font-weight:900;line-height:1;white-space:nowrap}
 #stage .card .pcl{position:absolute;right:10px;font-size:15px;font-weight:800;line-height:1;color:#9fb6e6;transform:translateY(-130%)}
 
 /* ---------- right: sector heatmap ---------- */
