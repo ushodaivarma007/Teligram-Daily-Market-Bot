@@ -10,7 +10,7 @@ const SECTORS = [
   ["PSU", "psu"], ["Consumption", "consumption"], ["Infrastructure", "infrastructure"], ["Media", "media"],
 ];
 const IS_CLOSE = window.TEMPLATE === "close";
-const INDICES = [["sensex", "SENSEX"], ["nifty", "NIFTY 50"]];
+const INDICES = [["nifty", "NIFTY 50"], ["sensex", "SENSEX"]];   // Nifty always on top, Sensex below
 
 /* ---------- formatting ---------- */
 const num = v => (typeof v === "number" ? v : parseFloat(String(v).replace(/,/g, ""))) || 0;
@@ -48,8 +48,8 @@ const tri = (up, c) => `<svg viewBox="0 0 24 24"><path d="${up ? "M12 4 22 20H2z
 // Line chart of the price movement (used by both templates). `series` = prices evenly spaced over the time range.
 // Without pasted data it falls back to a plain straight line open -> now (no invented movement).
 let gid = 0;
-function lineChartSVG(series, base, col, marks) {
-  const W = 244, H = 186, pl = 14, pr = 20, pt = 42, pb = 30, n = series.length;
+function lineChartSVG(series, base, col, marks, W = 244, pt = 42) {
+  const H = 186, pl = 14, pr = 20, pb = 30, n = series.length;
   const hi = Math.max(...series), lo = Math.min(...series), last = series[n - 1];
   const span = Math.max(hi - lo, Math.abs(last) * 0.004), mid = (hi + lo) / 2, mn = mid - span / 2;
   const X = i => pl + i * (W - pl - pr) / (n - 1), Y = v => pt + (1 - (v - mn) / span) * (H - pt - pb);
@@ -119,6 +119,7 @@ function setPhoto(url) {
 
 /* ---------- render everything from one data object ---------- */
 function render(D) {
+  $("stage").classList.toggle("close", IS_CLOSE);
   $("mDate").textContent = D.date;
   $("mTime").textContent = D.time;
   $("icoCal").innerHTML = icon("calendar");
@@ -130,8 +131,8 @@ function render(D) {
   const pc = D.previousClose;
   $("info").innerHTML =
     `<span class="tag">PREVIOUS CLOSE</span><span class="day">${esc(pc.day)}</span><i class="sep"></i>` +
-    `<span class="k">SENSEX</span><span class="v">${f2(num(pc.sensex))}</span><i class="sep"></i>` +
-    `<span class="k">NIFTY 50</span><span class="v">${f2(num(pc.nifty))}</span>` +
+    `<span class="k">NIFTY 50</span><span class="v">${f2(num(pc.nifty))}</span><i class="sep"></i>` +
+    `<span class="k">SENSEX</span><span class="v">${f2(num(pc.sensex))}</span>` +
     `<span class="src">${esc(D.source)}</span>`;
 
   const dirOf = (ch, p) => (ch > 0 || (ch === 0 && p > 0) ? "up" : ch < 0 || (ch === 0 && p < 0) ? "down" : "flat");
@@ -149,7 +150,10 @@ function render(D) {
       if (!series) series = [hasOpen ? open : v, v];
       const hi = ix.high !== undefined && ix.high !== "" ? num(ix.high) : Math.max(...series);
       const lo = ix.low !== undefined && ix.low !== "" ? num(ix.low) : Math.min(...series);
-      chart = `${lineChartSVG(series, base, col, true)}<span class="hl top">H ${fInt(hi)}</span><span class="hl topr">L ${fInt(lo)}</span><span class="cap"><span>9:15</span><span>3:30</span></span>`;
+      // all four prices of the day: open, high, low, close
+      const ohlc = [["OPEN", hasOpen ? open : series[0], "#fff"], ["HIGH", hi, "#19e06b"], ["LOW", lo, "#ff4d57"], ["CLOSE", v, "#fff"]]
+        .map(([k, x, c]) => `<span><em>${k}</em><b style="color:${c}">${fInt(x)}</b></span>`).join("");
+      chart = `${lineChartSVG(series, base, col, true, 340, 62)}<div class="ohlc">${ohlc}</div><span class="cap"><span>9:15</span><span>3:30</span></span>`;
     } else {          // open: today's open vs yesterday's close
       const first = hasOpen ? open : v, diff = first - base;
       const gp = base ? diff / base * 100 : 0, gd = Math.round(gp * 100) === 0 ? "flat" : gp > 0 ? "up" : "down";
