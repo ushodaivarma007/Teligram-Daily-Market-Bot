@@ -123,13 +123,17 @@ async function nseIndices(today, attempts = 4) {
   }
   if (missing.length) throw new Error("No data for sectors: " + missing.join(", ") + " \u2014 fix config.js");
 
+  // A late (catch-up) close keeps the 3:40 index figures, but MCX is still trading: say when gold/silver were read
+  const readAt = live.istTime(at);
+  const lateNote = mode === "close" && mins(readAt) > mins(AFTER) + 15 ? `Gold, Silver: ${label(readAt)}. ` : "";
+
   const data = {
     date: fmt({ day: "2-digit", month: "short", year: "numeric" }).toUpperCase().replace(/,/g, ""),
     time: timeStr + " IST",
     session: { open: label(OPEN).slice(0, -3), close: label(CLOSE).slice(0, -3) },
     sensex: sx, nifty: nf, sectors,
     previousClose: { day: prevDay, sensex: idx.sensex.prevClose, nifty: idx.nifty.prevClose },
-    source: mode === "close" ? "Source: NSE, BSE, MCX." : "Source: NSE, BSE.",
+    source: mode === "close" ? lateNote + "Source: NSE, BSE, MCX." : "Source: NSE, BSE.",
     disclaimer: "Educational information only. Not investment advice or a recommendation. I am not a SEBI-registered Investment Adviser or Research Analyst. Data may be delayed; verify on NSE/BSE.",
     brand: "RUPAYI TELUGU",
     showUS: true,
