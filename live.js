@@ -100,13 +100,15 @@ async function indexQuotes(today, o) {
 }
 
 // Today's 15-minute line for the close chart. Ends on the official value.
-async function intradayLine(key, quote, today) {
+async function intradayLine(key, quote, today, open = "09:15", close = "15:30") {
+  const mins = t => +t.slice(0, 2) * 60 + +t.slice(3);
+  const need = Math.max(2, Math.floor((mins(close) - mins(open)) / 15 * 0.8));   // 20 points on a normal day
   const [ex, sym] = IDX[key];
   return retry(key + " chart", async () => {
     const j = await get(`${GROWW}/v1/api/charting_service/v2/chart/delayed/exchange/${ex}/segment/CASH/${sym}/daily?intervalInMinutes=15&minimal=true`);
     const rows = (j.candles || []).map(([t, v]) => ({ at: new Date(t * 1000), v }))
-      .filter(r => isNum(r.v) && istDate(r.at) === today && istTime(r.at) >= "09:15" && istTime(r.at) <= "15:30");
-    if (rows.length < 20 || istTime(rows[rows.length - 1].at) < "15:00") throw new Error("intraday chart is incomplete (" + rows.length + " points)");
+      .filter(r => isNum(r.v) && istDate(r.at) === today && istTime(r.at) >= open && istTime(r.at) <= close);
+    if (rows.length < need || mins(istTime(rows[rows.length - 1].at)) < mins(close) - 30) throw new Error("intraday chart is incomplete (" + rows.length + " points)");
     return [quote.open, ...rows.map(r => r2(r.v)), quote.value];
   }, 3, 2000);
 }

@@ -5,4 +5,4 @@ const p = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "nu
 const g = t => +p.find(x => x.type === t).value;
 // to the second, so the fetch starts at HH:MM:00 and never before it
 const wait = h * 3600 + m * 60 - ((g("hour") % 24) * 3600 + g("minute") * 60 + g("second"));
-if (wait > 0 && wait < 5 * 3600) { console.log("waiting", wait, "s"); setTimeout(() => {}, wait * 1000); } else console.log("no wait");
+if (wait > 0 && wait < 6 * 3600) { console.log("waiting", wait, "s"); setTimeout(() => {}, wait * 1000); } else console.log("no wait");

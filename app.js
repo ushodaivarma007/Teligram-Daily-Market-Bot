@@ -120,6 +120,7 @@ function setPhoto(url) {
 /* ---------- render everything from one data object ---------- */
 function render(D) {
   $("stage").classList.toggle("close", IS_CLOSE);
+  const session = D.session || { open: "9:15", close: "3:30" };
   $("mDate").textContent = D.date;
   $("mTime").textContent = D.time;
   $("icoCal").innerHTML = icon("calendar");
@@ -153,7 +154,7 @@ function render(D) {
       // all four prices of the day: open, high, low, close
       const ohlc = [["OPEN", hasOpen ? open : series[0], "#fff"], ["HIGH", hi, "#19e06b"], ["LOW", lo, "#ff4d57"], ["CLOSE", v, "#fff"]]
         .map(([k, x, c]) => `<span><em>${k}</em><b style="color:${c}">${fInt(x)}</b></span>`).join("");
-      chart = `${lineChartSVG(series, base, col, true, 340, 62)}<div class="ohlc">${ohlc}</div><span class="cap"><span>9:15</span><span>3:30</span></span>`;
+      chart = `${lineChartSVG(series, base, col, true, 340, 62)}<div class="ohlc">${ohlc}</div><span class="cap"><span>${esc(session.open)}</span><span>${esc(session.close)}</span></span>`;
     } else {          // open: today's open vs yesterday's close
       const first = hasOpen ? open : v, diff = first - base;
       const gp = base ? diff / base * 100 : 0, gd = Math.round(gp * 100) === 0 ? "flat" : gp > 0 ? "up" : "down";

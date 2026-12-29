@@ -3,9 +3,14 @@
 // Usage: node fetch-data.js open|close [--check]
 const fs = require("fs"), path = require("path"), cfg = require("./config");
 const live = require("./live");
+const { mins, hhmm } = require("./sessions");
+// Market timings of the day (the workflow passes special-session timings)
+const OPEN = process.env.OPEN_TIME || "09:15", CLOSE = process.env.CLOSE_TIME || "15:30";
+const AFTER = hhmm(mins(CLOSE) + 10), NORMAL = CLOSE === "15:30";
+const label = t => { const m = mins(t), h = Math.floor(m / 60); return `${h % 12 || 12}:${String(m % 60).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36";
 const IST = { timeZone: "Asia/Kolkata" };
-const NSE_FINAL_STAMP = "15:40", MIN_CLOCK = "15:40:30", NSE_GIVE_UP = "15:44:00"; // close gate: NSE data stamp, and earliest clock time (IST) to accept the close
+const NSE_FINAL_STAMP = NORMAL ? AFTER : CLOSE, MIN_CLOCK = AFTER + ":30", NSE_GIVE_UP = hhmm(mins(CLOSE) + 14) + ":00"; // close gate: NSE data stamp, and earliest clock time (IST) to accept the close
 const istDate = d => new Intl.DateTimeFormat("en-CA", IST).format(d); // YYYY-MM-DD
 const getJSON = async (url, headers = {}) => {
   const r = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json", ...headers }, signal: AbortSignal.timeout(20000) });
@@ -54,6 +59,10 @@ async function nseIndices(today, attempts = 4) {
   // TEST_NOW lets a past trading day be re-checked by hand; the workflow never sets it.
   const now = process.env.TEST_NOW ? new Date(process.env.TEST_NOW) : new Date(), today = istDate(now);
 
+  // A scheduled start can be hours late: never post afternoon prices as the "Market Open"
+  if (mode === "open" && process.env.DRY === "false" && mins(live.istTime(now)) > mins(OPEN) + 30)
+    throw new Error(`GitHub started this too late (${live.istTime(now)} IST) - Market Open not posted`);
+
   // --- Sensex / Nifty: two sources must agree; holiday if nothing traded today ---
   // CLOSE: starts at 3:40 PM (the closing auction ends then), accepts the figures only once they are
   // final (identical for 30 s, after 3:40:30 PM, and NSE's own Nifty matches), then posts at once.
@@ -66,8 +75,8 @@ async function nseIndices(today, attempts = 4) {
     return !!n && nse.time >= NSE_FINAL_STAMP && Math.abs(n.last - g.nifty.value) < 0.05;
   } : undefined;
   const idx = await live.indexQuotes(today, mode === "close"
-    ? { notBefore: "15:30", final: true, minClock: MIN_CLOCK, stableMs: 30000, confirm, maxMs: 17 * 60000, holidayMs: 60000, gap: 10000 }
-    : { notBefore: "09:08", final: false, maxMs: 10 * 60000, holidayMs: 5 * 60000, gap: 10000 });
+    ? { notBefore: CLOSE, final: true, minClock: MIN_CLOCK, stableMs: 30000, confirm, maxMs: 17 * 60000, holidayMs: 60000, gap: 10000 }
+    : { notBefore: hhmm(mins(OPEN) - 7), final: false, maxMs: 10 * 60000, holidayMs: 5 * 60000, gap: 10000 });
   if (!idx) { console.log(`HOLIDAY_OR_NO_TRADING (no trading on ${today})`); fs.writeFileSync("skip.flag", "holiday"); return; }
   const at = process.env.TEST_NOW ? now : new Date(); // the moment the figures were confirmed
   if (!nse) nse = await nseIndices(today, 2);
@@ -87,7 +96,7 @@ async function nseIndices(today, attempts = 4) {
   })();
   const build = async k => {
     const q = idx[k], out = { value: q.value, change: q.change, percent: q.percent, open: q.open };
-    if (mode === "close") { out.high = q.high; out.low = q.low; out.spark = await live.intradayLine(k, q, today); }
+    if (mode === "close") { out.high = q.high; out.low = q.low; out.spark = await live.intradayLine(k, q, today, OPEN, CLOSE); }
     return out;
   };
   const extraP = mode === "open"
@@ -101,7 +110,7 @@ async function nseIndices(today, attempts = 4) {
 
   const fmt = (o) => new Intl.DateTimeFormat("en-GB", { ...IST, ...o }).format(now);
   // Fixed labels: the open is fetched at 9:12 (pre-open prices) and posted at 9:15; the close is the official 3:40 PM
-  const timeStr = mode === "close" ? "3:40 PM" : "9:15 AM";
+  const timeStr = label(mode === "close" ? AFTER : OPEN);
 
   // --- sectors: NSE first, Yahoo second; any gap = abort (no fake zeros) ---
   const sectors = {}, missing = [];
@@ -117,6 +126,7 @@ async function nseIndices(today, attempts = 4) {
   const data = {
     date: fmt({ day: "2-digit", month: "short", year: "numeric" }).toUpperCase().replace(/,/g, ""),
     time: timeStr + " IST",
+    session: { open: label(OPEN).slice(0, -3), close: label(CLOSE).slice(0, -3) },
     sensex: sx, nifty: nf, sectors,
     previousClose: { day: prevDay, sensex: idx.sensex.prevClose, nifty: idx.nifty.prevClose },
     source: mode === "close" ? "Source: NSE, BSE, MCX." : "Source: NSE, BSE.",
