@@ -25,11 +25,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: plan
-        env:
+        env:                    # typed values go in as data, never pasted into a command
           TEST_NOW: ${{ inputs.test_now }}
-        run: |
-          A="${{ inputs.mode }}"
-          node sessions.js "${A:-auto}" >> $GITHUB_OUTPUT
+          INPUT_MODE: ${{ inputs.mode }}
+        run: node sessions.js "${INPUT_MODE:-auto}" >> "$GITHUB_OUTPUT"
       - name: Keep the schedule alive   # GitHub switches schedules off after 60 quiet days
         if: github.event_name == 'schedule'
         continue-on-error: true     # must never stop a post
@@ -42,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 355   # long enough to start early and wait: GitHub starts schedules late
     concurrency:             # one job at a time for each post; a second start waits its turn
-      group: post-${{ matrix.mode }}-${{ matrix.date }}-${{ inputs.dry_run == 'true' && 'test' || 'live' }}
+      group: post-${{ matrix.mode }}-${{ matrix.date }}-${{ (github.event_name == 'schedule' || (inputs.dry_run == 'false' && !inputs.test_now)) && 'live' || 'test' }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -63,21 +62,25 @@ jobs:
       - name: Skip if already posted, else wait for the exact minute
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_DRY: ${{ inputs.dry_run }}
+          INPUT_TEST: ${{ inputs.test_now }}
+          DAY: ${{ matrix.date }}
+          FETCH: ${{ matrix.fetch }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            DRY=false
-          else
-            DRY="${{ inputs.dry_run }}"
-            if [ -n "${{ inputs.test_now }}" ]; then DRY=true; echo "TEST_NOW=${{ inputs.test_now }}" >> $GITHUB_ENV; fi
-          fi
-          KEY="posted-$MODE-${{ matrix.date }}"
-          echo "DRY=$DRY" >> $GITHUB_ENV; echo "KEY=$KEY" >> $GITHUB_ENV
+          # Live only for a scheduled start, or a manual start with dry_run exactly "false" and no test_now
+          DRY=true
+          if [ "$EVENT" = "schedule" ] || { [ "$INPUT_DRY" = "false" ] && [ -z "$INPUT_TEST" ]; }; then DRY=false; fi
+          KEY="posted-$MODE-$DAY"
+          echo "DRY=$DRY" >> "$GITHUB_ENV"; echo "KEY=$KEY" >> "$GITHUB_ENV"
           N=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$KEY" --jq .total_count)
           if [ "$DRY" = "false" ]; then
             if [ "$N" != "0" ]; then echo "Market $MODE is already posted today"; echo posted > skip.flag; exit 0; fi
-            node wait-until.js ${{ matrix.fetch }}
+            node wait-until.js "$FETCH"
           fi
       - name: Fetch live data (skips on market holidays)
+        env:
+          TEST_NOW: ${{ inputs.test_now }}   # empty on real runs
         run: |
           if [ -f skip.flag ]; then exit 0; fi
           node fetch-data.js $MODE
@@ -91,7 +94,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         run: |
           if [ -f skip.flag ]; then exit 0; fi
-          if [ "$DRY" = "true" ]; then echo "Dry run - not posting"; node post-telegram.js --check; exit 0; fi
+          if [ "$DRY" != "false" ]; then echo "Dry run - not posting"; node post-telegram.js --check; exit 0; fi
           if [ "$MODE" = "open" ]; then node wait-until.js $OPEN_TIME; fi   # never post the open early
           node post-telegram.js out.png $MODE
       - name: Record that it was posted
