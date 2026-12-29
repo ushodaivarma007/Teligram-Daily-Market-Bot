@@ -1,49 +1,103 @@
 name: Market snapshot to Telegram
 on:
-  schedule:
-    - cron: "47 0 * * 1-5"    # 6:17 AM IST, fetches at 9:12, posts at 9:15 (Market Open)
-    - cron: "20 7 * * 1-5"    # 12:50 PM IST, waits until 3:40 (Market Close)
+  # Several starts a day, because GitHub starts schedules late and sometimes skips one.
+  # Each start does whatever is still not posted today; nothing is ever posted twice.
+  schedule:                          # every day, weekends too (special sessions)
+    - cron: "17 23 * * *"   # 4:47 AM IST   Market Open
+    - cron: "47 1 * * *"    # 7:17 AM IST   Market Open, backup
+    - cron: "17 5 * * *"    # 10:47 AM IST  Market Close
+    - cron: "20 7 * * *"    # 12:50 PM IST  Market Close, backup
+    - cron: "47 10 * * *"   # 4:17 PM IST   catch-up if the close was missed
+    - cron: "47 13 * * *"   # 7:17 PM IST   last catch-up
   workflow_dispatch:
     inputs:
-      mode: { description: "open or close", default: "open" }
+      mode: { description: "open, close, or auto (whatever is due now)", default: "open" }
       dry_run: { description: "true = do not post to Telegram", default: "true" }
       test_now: { description: "test only (never posts): pretend it is this time", default: "" }
 jobs:
-  post:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 330   # long enough to start early and wait: GitHub starts schedules late
+    permissions:
+      contents: read
+      actions: write        # only for the keep-alive step
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          TEST_NOW: ${{ inputs.test_now }}
+        run: |
+          A="${{ inputs.mode }}"
+          node sessions.js "${A:-auto}" >> $GITHUB_OUTPUT
+      - name: Keep the schedule alive   # GitHub switches schedules off after 60 quiet days
+        if: github.event_name == 'schedule'
+        continue-on-error: true     # must never stop a post
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/market-post.yml/enable"
+  post:
+    needs: plan
+    if: needs.plan.outputs.jobs != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355   # long enough to start early and wait: GitHub starts schedules late
+    concurrency:             # one job at a time for each post; a second start waits its turn
+      group: post-${{ matrix.mode }}-${{ matrix.date }}-${{ inputs.dry_run == 'true' && 'test' || 'live' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read          # to see whether it was already posted
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    env:
+      MODE: ${{ matrix.mode }}
+      OPEN_TIME: ${{ matrix.open }}
+      CLOSE_TIME: ${{ matrix.close }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
       - run: npm install puppeteer-core --no-save
-      - name: Decide mode and wait for the exact minute
+      - name: Skip if already posted, else wait for the exact minute
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then
-            if [ "${{ github.event.schedule }}" = "47 0 * * 1-5" ]; then M=open; T=09:12; else M=close; T=15:40; fi
             DRY=false
           else
-            M="${{ inputs.mode }}"; DRY="${{ inputs.dry_run }}"; T=""
+            DRY="${{ inputs.dry_run }}"
             if [ -n "${{ inputs.test_now }}" ]; then DRY=true; echo "TEST_NOW=${{ inputs.test_now }}" >> $GITHUB_ENV; fi
           fi
-          echo "MODE=$M" >> $GITHUB_ENV; echo "DRY=$DRY" >> $GITHUB_ENV
-          [ -n "$T" ] && node wait-until.js $T || true
+          KEY="posted-$MODE-${{ matrix.date }}"
+          echo "DRY=$DRY" >> $GITHUB_ENV; echo "KEY=$KEY" >> $GITHUB_ENV
+          N=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$KEY" --jq .total_count)
+          if [ "$DRY" = "false" ]; then
+            if [ "$N" != "0" ]; then echo "Market $MODE is already posted today"; echo posted > skip.flag; exit 0; fi
+            node wait-until.js ${{ matrix.fetch }}
+          fi
       - name: Fetch live data (skips on market holidays)
-        run: node fetch-data.js $MODE
+        run: |
+          if [ -f skip.flag ]; then exit 0; fi
+          node fetch-data.js $MODE
       - name: Render image
         run: |
-          if [ -f skip.flag ]; then echo "Market holiday - not posting"; exit 0; fi
+          if [ -f skip.flag ]; then echo "Nothing to post"; exit 0; fi
           PAGE=index.html; [ "$MODE" = "close" ] && PAGE=close.html
           CHROME_PATH=/usr/bin/google-chrome node render.js out.png 1 $PAGE
       - name: Post to Telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ -f skip.flag ]; then exit 0; fi
           if [ "$DRY" = "true" ]; then echo "Dry run - not posting"; node post-telegram.js --check; exit 0; fi
-          if [ "$MODE" = "open" ]; then node wait-until.js 09:15; fi   # never post the open before 9:15
+          if [ "$MODE" = "open" ]; then node wait-until.js $OPEN_TIME; fi   # never post the open early
           node post-telegram.js out.png $MODE
+      - name: Record that it was posted
+        if: always() && hashFiles('posted.flag') != ''
+        uses: actions/upload-artifact@v4
+        with: { name: "${{ env.KEY }}", path: posted.flag, retention-days: 5 }
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: snapshot, path: out.png, if-no-files-found: ignore }
+        with: { name: "snapshot-${{ matrix.mode }}", path: out.png, if-no-files-found: ignore }
